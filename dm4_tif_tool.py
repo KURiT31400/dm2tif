@@ -88,6 +88,13 @@ _EN = {
     "スキップ（既存）": "Skipped (already exists)",
     "画像/スペクトル/スタックが見つかりません": "No image/spectrum/stack found",
     "スタックではありません": "Not a stack",
+    "表示用の画像も同時に保存（8 bit・自動コントラスト・PPT 貼り付け用、display フォルダ）":
+        "Also save display images (8-bit, auto-contrast, for PowerPoint; 'display' folder)",
+    "無加工 TIF とは別に保存します。定量解析には無加工 TIF を使用してください。":
+        "Saved separately from the raw TIF. Use the raw TIF for quantitative analysis.",
+    "表示用の形式": "Display format", "スケールバー": "Scale bar",
+    "スタックは表示用画像なし": "No display image for stacks",
+    "display": "display",
     "オンライン版: ファイルをアップロードして使います（保存はダウンロード）。サイズが大きい場合はファイルを少数ずつ読み込んでください。":
         "Online version: upload files to use it (results are saved via download). For large files, load only a few at a time.",
     "⬇ 変換結果を zip でダウンロード": "⬇ Download converted files (zip)",
@@ -492,7 +499,7 @@ def read_tif(src):
     return arr, info, (float(px) if px else None), unit
 
 
-def convert_one(data: bytes, name: str, out_dir, overwrite=True, write_json=True):
+def convert_one(data: bytes, name: str, out_dir, overwrite=True, write_json=True, display=None):
     """dm4 1ファイル → 無加工 TIF (+ JSON)。戻り値: dict(結果)"""
     stem = Path(name).stem
     out_tif = Path(out_dir) / f"{stem}.tif"
@@ -529,8 +536,17 @@ def convert_one(data: bytes, name: str, out_dir, overwrite=True, write_json=True
                         "image_tags": meta["image_tags"], "all_dm_tags": all_tags},
                        ensure_ascii=False, indent=1, default=_jsonable), encoding="utf-8")
     sz = f"{arr.shape[-1]}×{arr.shape[-2]}" + (f" ×{arr.shape[0]}枚(スタック)" if arr.ndim >= 3 else "")
-    return {"file": name, "status": "OK", "size": sz,
-            "dtype": str(wdt.dtype), "pixel": f"{meta['pixel_size_x']:.6g} {meta['pixel_unit']}"}
+    res = {"file": name, "status": "OK", "size": sz,
+           "dtype": str(wdt.dtype), "pixel": f"{meta['pixel_size_x']:.6g} {meta['pixel_unit']}"}
+    if display:
+        if arr.ndim != 2:
+            res["display"] = "スタックは表示用画像なし"
+        else:
+            try:
+                res["display"] = save_display(arr, meta, stem, Path(out_dir) / "display", display)
+            except Exception as e:
+                res["display"] = f"エラー: {e}"
+    return res
 
 
 # =====================================================================
@@ -631,6 +647,32 @@ def save_processed(path, out, src_name, src_info, px, unit, P, sb, rng):
         "source_info": src_info,
     }
     write_tif(path, out, px, px, unit, info)
+
+
+def save_display(arr, meta, stem, ddir, opt):
+    """表示用画像（8 bit・自動コントラスト 0.5–99.5%・スケールバー任意）を ddir に保存。戻り値: 結果文字列"""
+    H, W = arr.shape
+    px, unit = meta["pixel_size_x"], norm_unit(meta["pixel_unit"])
+    use_sb = bool(opt.get("sb", True)) and bool(px) and bool(unit)
+    if use_sb:
+        width_nm = W * px * UNIT_TO_NM[unit]
+        d_unit = "µm" if width_nm / 5 >= 1000 else "nm"
+        d_val = nice_number(width_nm / 5 / UNIT_TO_NM[d_unit])
+    else:
+        d_unit, d_val = "nm", 100.0
+    P = dict(plo=0.5, phi=99.5, brightness=0.0, contrast=1.0, x0=0, y0=0, x1=W, y1=H,
+             use_sb=use_sb, sb_val=d_val, sb_unit=d_unit, sb_pos="右下", sb_color="白",
+             sb_thick=max(4, H // 150), sb_font=max(16, H // 40), sb_margin=max(10, H // 50),
+             sb_text=True, depth="8 bit")
+    out, sb, warn, rng = process_image(arr, P, px, unit)
+    ext = "png" if opt.get("fmt", "PNG") == "PNG" else "tif"
+    path = Path(ddir) / f"{stem}{'_adj_sb' if sb else '_adj'}.{ext}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if ext == "png":
+        Image.fromarray(out).save(path, dpi=(300, 300))
+    else:
+        save_processed(path, out, stem, {}, px, unit, P, sb, rng)
+    return "OK" + (f"（{warn}）" if warn else "")
 
 
 def nice_number(x):
@@ -1204,6 +1246,12 @@ with tab1:
     c2, c3 = st.columns(2)
     overwrite = c2.checkbox("既存を上書き", value=True)
     wjson = c3.checkbox("JSON も保存", value=True)
+    d1, d2, d3 = st.columns([3, 1.5, 1.5])
+    want_disp = d1.checkbox("表示用の画像も同時に保存（8 bit・自動コントラスト・PPT 貼り付け用、display フォルダ）", value=True, key="c_disp",
+                            help="無加工 TIF とは別に保存します。定量解析には無加工 TIF を使用してください。")
+    disp_fmt = d2.selectbox("表示用の形式", ["PNG", "TIF"], key="c_dfmt", disabled=not want_disp)
+    disp_sb = d3.checkbox("スケールバー", value=True, key="c_dsb", disabled=not want_disp)
+    disp_opt = {"fmt": disp_fmt, "sb": disp_sb} if want_disp else None
 
     if st.button("変換を実行", type="primary", disabled=not jobs):
         prog = st.progress(0.0)
@@ -1212,16 +1260,16 @@ with tab1:
         for i, (name, obj) in enumerate(jobs):
             try:
                 data = obj.read_bytes() if isinstance(obj, Path) else obj.getvalue()
-                rows.append(convert_one(data, name, work_dir, overwrite, wjson))
+                rows.append(convert_one(data, name, work_dir, overwrite, wjson, disp_opt))
             except Exception as e:
                 rows.append({"file": name, "status": f"エラー: {e}"})
             prog.progress((i + 1) / len(jobs))
         st.dataframe(rows, use_container_width=True)
         ok = sum(r["status"] == "OK" for r in rows)
         if ONLINE:
-            outs = {p.name: p.read_bytes() for p in sorted(Path(work_dir).glob("*"))}
+            outs = {p.relative_to(work_dir).as_posix(): p.read_bytes() for p in sorted(Path(work_dir).rglob("*")) if p.is_file()}
             st.session_state["c_zip"] = make_zip(outs) if outs else None
-            st.session_state["c_tifs"] = {n: d for n, d in outs.items() if n.lower().endswith(".tif")}
+            st.session_state["c_tifs"] = {n: d for n, d in outs.items() if n.lower().endswith(".tif") and "/" not in n}
             st.session_state["c_msg"] = f"{ok}/{len(rows)} 個を変換しました"
             if st.session_state["c_tifs"]:
                 st.session_state["p_mode_on"] = "変換したTIFを使う"

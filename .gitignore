@@ -7,3 +7,4 @@ processed/
 *.dm3
 *.dm4
 *.tif
+detector_map.json

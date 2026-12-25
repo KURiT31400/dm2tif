@@ -1072,7 +1072,7 @@ COND_SPEC = [
     ("scan", "ズーム", "Zoom", (_DS + "Zoom factor",), "", None),
     ("scan", "ライン同期", "Line synchronization", (_DS + "Synchronize Lines",), "", None),
     ("scan", "フレーム積算数", "Summed frames", (_DS + "Number Summing Frames",), "", None),
-    ("cam", "カメラ", "Camera", ("Acquisition.Device.Name", "Acquisition.Device.Source Model"), "", None),
+    ("cam", "カメラ", "Camera", ("Acquisition.Device.Name", "Acquisition.Device.Source Model", "DataBar.Device Name"), "", None),
     ("cam", "露光時間", "Exposure time", (_AP + "High Level.Exposure (s)", _AP + "Detector.exposure (s)", "DataBar.Exposure Time (s)"), "s", None),
     ("cam", "ビニング", "Binning", ("DataBar.Binning", _AP + "Detector.hbin"), "", None),
     ("cam", "読み出し処理", "Processing", (_AP + "High Level.Processing",), "", None),
@@ -1123,6 +1123,37 @@ def guess_detector(name):
     return hit.pop() if len(hit) == 1 else None
 
 
+def detector_maker(name):
+    """検出器・カメラの名前から "JEOL" / "Gatan" を判定。分からなければ None
+    （DigiScan は走査装置、Microscope Info.Name は顕微鏡の名前なので、検出器のメーカーの根拠にはしない）"""
+    import re
+    n = str(name)
+    if re.search(r"jeol|sightsky", n, re.I):
+        return "JEOL"
+    if re.search(r"gatan|ultra ?scan|orius|one ?view|clear ?view|mega ?scan|multi ?scan|stela|metro|enfin|continuum"
+                 r"|(?<![a-z])(us ?[14]000|sc ?(200|600|1000)|rio|k[23]|gif)(?![a-z])", n, re.I) or re.search(r"US[14]000", n):
+        return "Gatan"
+    return None
+
+
+def detector_map(t):
+    """任意の設定ファイル detector_map.json（このファイルと同じ場所）があれば、DigiScan の接続番号 → 検出器のメーカー の対応を返す。
+    配線は顕微鏡ごとに違うため、設定ファイルがない・別の顕微鏡のファイルのときは None（接続番号とメーカーを表示しない）
+      例: {"microscope": "顕微鏡名（Microscope Info.Name）に含まれる文字", "inputs": {"0": "メーカーA", "1": "メーカーB"}}"""
+    try:
+        c = json.loads((Path(__file__).resolve().parent / "detector_map.json").read_text(encoding="utf-8"))
+        if str(c["microscope"]).lower() in str(t.get("Microscope Info.Name", "")).lower():
+            return {str(k): str(v) for k, v in c["inputs"].items()}
+    except Exception:
+        pass
+    return None
+
+
+def _with_maker(name):
+    f, mk = _fmt_cond(name), detector_maker(name)
+    return f"{f} ({mk})" if mk and mk.lower() not in f.lower() else f
+
+
 def _fmt_cond(v):
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return f"{v:.5g}" if isinstance(v, float) else str(v)
@@ -1160,16 +1191,23 @@ def dm_conditions(cache_key: str, _loader):
     add("basic", "データ型", "Data type", meta["original_dtype"])
 
     has_scan = any(k.startswith(_DS) for k in t)
-    det = t.get("DataBar.Signal Name")
-    if has_scan and not _empty_val(det):
-        add("scan", "検出器", "Detector", _fmt_cond(det))
-    elif has_scan:  # GMS 2 系は検出器名を記録しないことがある → 画像名・ファイル名から推定し、信号番号も出す
-        g = guess_detector(meta["dm_image_name"]) or guess_detector(Path(cache_key.split("|")[1 if cache_key.startswith("up|") else 0]).stem)
-        if g:
-            add("scan", "検出器（名前から推定）", "Detector (guessed from name)", g)
+    if has_scan:
+        det = t.get("DataBar.Signal Name")
         idx = t.get(_DS + "Signal Index", t.get(_DS + "Channel"))
-        if not _empty_val(idx):
-            add("scan", "信号番号", "Signal index", _fmt_cond(idx))
+        dmap = detector_map(t)
+        mk = (dmap or {}).get(str(idx))
+        tag = lambda nm: _with_maker(nm) if detector_maker(nm) or not mk else f"{_fmt_cond(nm)} ({mk})"
+        g = None
+        if not _empty_val(det):
+            add("scan", "検出器", "Detector", tag(det))
+        else:  # GMS 2 系は検出器名を記録しないことがある → 画像名・ファイル名から推定
+            g = guess_detector(meta["dm_image_name"]) or guess_detector(Path(cache_key.split("|")[1 if cache_key.startswith("up|") else 0]).stem)
+            if g:
+                add("scan", "検出器（名前から推定）", "Detector (guessed from name)", tag(g))
+            elif mk:
+                add("scan", "検出器", "Detector", mk)
+        if dmap and not _empty_val(idx):
+            add("scan", "接続番号", "Input number", _fmt_cond(idx))
 
     summing = any(not _empty_val(t.get(_DS + k)) and t.get(_DS + k) != 0 for k in ("Sum Frames", "Integrate Frames"))
     for sec, ja, en, keys, unit, fac in COND_SPEC:
@@ -1177,6 +1215,10 @@ def dm_conditions(cache_key: str, _loader):
         if key is None:
             continue
         v = t[key]
+        if en == "Camera":
+            if "digiscan" not in str(v).lower():
+                add(sec, ja, en, _with_maker(v))
+            continue
         if key.endswith("Number Summing Frames") and not summing:
             continue  # 積算がオフのときは設定値が残っているだけ
         if key.endswith(_COND_BOOL) or v is True:

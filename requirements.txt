@@ -2,3 +2,4 @@ streamlit>=1.40
 numpy
 pillow
 tifffile
+openpyxl

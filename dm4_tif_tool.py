@@ -88,6 +88,21 @@ _EN = {
     "スキップ（既存）": "Skipped (already exists)",
     "画像/スペクトル/スタックが見つかりません": "No image/spectrum/stack found",
     "スタックではありません": "Not a stack",
+    "プレビュータブで ✔ を付けたファイルの測定条件を一覧表示し、Excel / CSV / JSON に出力します。":
+        "Lists the acquisition conditions of the files ticked (✔) in the Preview tab and exports them to Excel / CSV / JSON.",
+    "プレビュータブでファイルを読み込み、✔ を付けてください。": "Load files in the Preview tab and tick ✔.",
+    "測定条件を読み込み中…": "Loading acquisition conditions…",
+    "**{n}** 個のファイル": "**{n}** file(s)",
+    "詳細（全タグ）": "Details (all tags)", "ファイル": "File",
+    "タグ名で絞り込み（例: Voltage, Exposure）": "Filter by tag name (e.g. Voltage, Exposure)",
+    "{d} に保存しました: {names}": "Saved to {d}: {names}",
+    "測定条件": "Acquisition conditions", "全タグ": "All tags", "タグ": "Tag",
+    "種類": "Type", "サイズ (px)": "Size (px)", "データ型": "Data type", "画素サイズ": "Pixel size", "単位": "Unit",
+    "スタック枚数": "Stack slices", "倍率": "Magnification", "加速電圧": "Voltage", "動作モード": "Operation mode",
+    "照射モード": "Illumination mode", "結像モード": "Imaging mode", "信号": "Signal", "カメラ/検出器": "Camera/Detector",
+    "露光時間 (s)": "Exposure (s)", "ドウェルタイム": "Dwell time", "取得日": "Acquisition date", "取得時刻": "Acquisition time",
+    "ステージ X": "Stage X", "ステージ Y": "Stage Y", "ステージ Z": "Stage Z", "ステージ α": "Stage α",
+    "**出力**": "**Output**",
     "表示する画像を作成中…": "Creating images to display…",
     "「表示する種類」を選ぶと、その種類の画像だけを表示します。": "Select \"Types to show\" to display only those images.",
     "表示用の画像も同時に保存（8 bit・自動コントラスト・PPT 貼り付け用、display フォルダ）":
@@ -154,7 +169,7 @@ _PATS = []
 
 def _build_pats():
     import re as _re
-    for ja, en in _EN.items():
+    for ja, en in sorted(_EN.items(), key=lambda kv: -len(_re.sub(r"\{\w+(?::[^}]*)?\}", "", kv[0]))):  # 固定文字の多い（具体的な）パターンを先に
         if "{" in ja:
             rx = _re.escape(ja)
             rx = _re.sub(r"\\\{(\w+)(?::[^}]*)?\\\}", r"(?P<\1>.+?)", rx)
@@ -203,6 +218,19 @@ def _wrap(fn, name, skip):
             if name in _WIDGETS_FMT:
                 ff = k.get("format_func", str)
                 k["format_func"] = lambda o, _f=ff: T(_f(o))
+                if k.get("key"):
+                    # 選択肢の表示文字列が変わると Streamlit の画面側が古い表示のままになるため、英語表示では別キーのウィジェットを使い、
+                    # 値は元のキーへ写して常に同期する（日本語に戻したとき・他の箇所が session_state[key] を読むとき用）
+                    ss_ = st.session_state
+                    key_, wk_, mk_ = k["key"], k["key"] + "__en", k["key"] + "__mirror"
+                    if (wk_ not in ss_) or (key_ in ss_ and ss_.get(key_) != ss_.get(mk_, object())):
+                        if key_ in ss_:
+                            ss_[wk_] = ss_[key_]
+                    k["key"] = wk_
+                    res_ = fn(*a, **k)
+                    ss_[key_] = res_
+                    ss_[mk_] = res_
+                    return res_
         return fn(*a, **k)
     w._i18n = True
     return w
@@ -381,9 +409,13 @@ def read_dm(data: bytes, source_name: str = ""):
         kind = "スペクトル"
     elif arr.ndim >= 3 and (unit_of(2) in EUNIT or "spectrum" in fmt.lower()):
         kind = "スペクトルイメージ"
-    elif "diffraction" in fmt.lower() or imode.upper().startswith("DIFF") or unit_of(0) in ("1/nm", "1/Å", "1/µm", "1/A"):
+    elif "diffraction" in fmt.lower() or unit_of(0) in ("1/nm", "1/Å", "1/µm", "1/A"):
         kind = "回折"
-    elif illum.upper() == "STEM" or "SCAN" in opmode.upper() or "digiscan" in (sig + dev).lower() or tags.get(parent + ".ImageTags.DigiScan.Image Width") is not None:
+    elif "digiscan" in dev.lower() or tags.get(parent + ".ImageTags.DigiScan.Image Width") is not None:
+        kind = "STEM像"  # 走査像。FEI などでは STEM 中も結像モードが DIFFRACTION と記録されるため、先に判定する
+    elif imode.upper().startswith("DIFF"):
+        kind = "回折"
+    elif illum.upper().startswith("STEM") or "SCAN" in opmode.upper() or "digiscan" in (sig + dev).lower() or tags.get(parent + ".ImageTags.DigiScan.Image Width") is not None:
         kind = "STEM像"
     else:
         kind = "TEM像"
@@ -895,6 +927,11 @@ _CSS = """<style>
 div[data-testid="stColumn"]:has(#sticky-marker),div[data-testid="column"]:has(#sticky-marker){
   position:sticky;top:3.2rem;align-self:flex-start;z-index:5;}
 div[data-testid="stImage"] img{max-height:68vh;width:auto !important;max-width:100%;margin:0 auto;display:block;}
+.cond-card{border:1px solid rgba(128,128,128,.3);border-radius:8px;padding:.6rem .9rem .5rem;margin-bottom:1rem;}
+.cond-card .h{font-weight:700;font-size:1.05rem;margin-bottom:.3rem;}
+.cond-card table{width:100%;border-collapse:collapse;margin:0;font-size:.92rem;}
+.cond-card td{border:none;border-top:1px solid rgba(128,128,128,.18);padding:.28rem .4rem;vertical-align:top;overflow-wrap:anywhere;}
+.cond-card td.k{width:42%;opacity:.7;}
 </style>"""
 
 
@@ -990,6 +1027,209 @@ def dm_kind(cache_key: str, _loader):
     return {"kind": meta["kind"], "n_slices": meta["n_slices"]}
 
 
+# 測定条件: 見出し  key -> (日本語, English)  ※この順に表示。項目のない見出しは表示しない
+COND_SECS = {
+    "basic": ("基本情報", "Basic information"),
+    "scope": ("顕微鏡の条件", "Microscope conditions"),
+    "scan": ("像の取得条件（DigiScan）", "Image acquisition (DigiScan)"),
+    "cam": ("像の取得条件（カメラ）", "Image acquisition (camera)"),
+    "si": ("スペクトルイメージの取得条件", "Spectrum image acquisition"),
+    "eels": ("EELS の条件", "EELS conditions"),
+    "eds": ("EDS の条件", "EDS conditions"),
+    "region": ("像の上に描かれた領域", "Regions drawn on the image"),
+}
+_MI, _SP, _DS, _SI = "Microscope Info.", "Microscope Info.Stage Position.", "DigiScan.", "SI.Acquisition."
+_AP, _ES, _EA, _DI = "Acquisition.Parameters.", "EELS Spectrometer.", "EELS.Acquisition.", "EDS.Detector Info."
+# (見出し, 日本語名, 英語名, タグ名の候補, 単位, 係数)
+COND_SPEC = [
+    ("basic", "試料名", "Specimen", ("Session Info.Specimen",), "", None),
+    ("basic", "測定者", "Operator", ("Session Info.Operator",), "", None),
+    ("basic", "取得日", "Acquisition date", ("DataBar.Acquisition Date", _SI + "Date"), "", None),
+    ("basic", "取得時刻", "Acquisition time", ("DataBar.Acquisition Time", _SI + "Start time"), "", None),
+    ("basic", "GMS バージョン", "GMS version", ("GMS Version.Created",), "", None),
+    ("scope", "装置名", "Microscope", (_MI + "Name", "Session Info.Microscope"), "", None),
+    ("scope", "加速電圧", "Accelerating voltage", (_MI + "Voltage",), "kV", 1e-3),
+    ("scope", "表示倍率", "Indicated magnification", (_MI + "Formatted Indicated Mag", _MI + "Indicated Magnification"), "", None),
+    ("scope", "照射モード", "Illumination mode", (_MI + "Illumination Mode",), "", None),
+    ("scope", "動作モード", "Operation mode", (_MI + "Operation Mode",), "", None),
+    ("scope", "結像モード", "Imaging mode", (_MI + "Imaging Mode",), "", None),
+    ("scope", "STEM カメラ長", "STEM camera length", (_MI + "STEM Camera Length",), "mm", None),
+    ("scope", "プローブ電流（記録値）", "Probe current (recorded)", (_MI + "Probe Current (nA)",), "nA", None),
+    ("scope", "プローブサイズ（記録値）", "Probe size (recorded)", (_MI + "Probe Size (nm)",), "nm", None),
+    ("scope", "エミッション電流", "Emission current", (_MI + "Emission Current (µA)",), "µA", None),
+    ("scope", "Cs（記録値）", "Cs (recorded)", (_MI + "Cs(mm)",), "mm", None),
+    ("scope", "視野（記録値）", "Field of view (recorded)", (_MI + "Field of View (µm)",), "µm", None),
+    ("scope", "ステージ X", "Stage X", (_SP + "Stage X",), "µm", None),
+    ("scope", "ステージ Y", "Stage Y", (_SP + "Stage Y",), "µm", None),
+    ("scope", "ステージ Z", "Stage Z", (_SP + "Stage Z",), "µm", None),
+    ("scope", "傾斜 α", "Tilt α", (_SP + "Stage Alpha",), "°", None),
+    ("scope", "傾斜 β", "Tilt β", (_SP + "Stage Beta",), "°", None),
+    ("scan", "画素数（幅）", "Width (pixels)", (_DS + "Image Width",), "", None),
+    ("scan", "画素数（高さ）", "Height (pixels)", (_DS + "Image Height",), "", None),
+    ("scan", "1 画素の滞在時間", "Dwell time per pixel", (_DS + "Sample Time",), "µs", None),
+    ("scan", "フライバック", "Flyback", (_DS + "Flyback",), "µs", None),
+    ("scan", "走査の回転", "Scan rotation", (_DS + "Rotation",), "°", None),
+    ("scan", "ズーム", "Zoom", (_DS + "Zoom factor",), "", None),
+    ("scan", "ライン同期", "Line synchronization", (_DS + "Synchronize Lines",), "", None),
+    ("scan", "フレーム積算数", "Summed frames", (_DS + "Number Summing Frames",), "", None),
+    ("cam", "カメラ", "Camera", ("Acquisition.Device.Name", "Acquisition.Device.Source Model"), "", None),
+    ("cam", "露光時間", "Exposure time", (_AP + "High Level.Exposure (s)", _AP + "Detector.exposure (s)", "DataBar.Exposure Time (s)"), "s", None),
+    ("cam", "ビニング", "Binning", ("DataBar.Binning", _AP + "Detector.hbin"), "", None),
+    ("cam", "読み出し処理", "Processing", (_AP + "High Level.Processing",), "", None),
+    ("si", "取得モード", "Acquisition mode", (_SI + "SI Application Mode.Name",), "", None),
+    ("si", "点数（幅）", "Width (points)", (_SI + "Spatial Sampling.Width (pixels)",), "", None),
+    ("si", "点数（高さ）", "Height (points)", (_SI + "Spatial Sampling.Height (pixels)",), "", None),
+    ("si", "1 点の時間", "Time per point", (_SI + "Pixel time (s)",), "s", None),
+    ("si", "サイクル数", "Number of cycles", (_SI + "Number of cycles",), "", None),
+    ("si", "サブピクセル走査", "Sub-pixel scan", (_SI + "Scan Options.Scan sub-pixel",), "", None),
+    ("si", "開始時刻", "Start time", (_SI + "Start time",), "", None),
+    ("si", "終了時刻", "End time", (_SI + "End time",), "", None),
+    ("si", "ドリフト補正の間隔", "Drift correction interval", (_SI + "Artefact Correction.Spatial Drift.Periodicity",), "", None),
+    ("si", "ドリフト補正の単位", "Drift correction unit", (_SI + "Artefact Correction.Spatial Drift.Units",), "", None),
+    ("eels", "分光器", "Spectrometer", (_ES + "Instrument name",), "", None),
+    ("eels", "分散", "Dispersion", (_ES + "Dispersion (eV/ch)",), "eV/ch", None),
+    ("eels", "エネルギーシフト", "Energy loss", (_ES + "Energy loss (eV)",), "eV", None),
+    ("eels", "ドリフトチューブ", "Drift tube", (_ES + "Drift tube voltage (V)",), "V", None),
+    ("eels", "入射アパーチャ", "Entrance aperture", (_ES + "Aperture label",), "", None),
+    ("eels", "スリット挿入", "Slit inserted", (_ES + "Slit inserted",), "", None),
+    ("eels", "取り込み半角 β", "Collection semi-angle β", ("EELS.Experimental Conditions.Collection semi-angle (mrad)",), "mrad", None),
+    ("eels", "収束半角 α", "Convergence semi-angle α", ("EELS.Experimental Conditions.Convergence semi-angle (mrad)",), "mrad", None),
+    ("eels", "露光時間", "Exposure time", (_EA + "Exposure (s)",), "s", None),
+    ("eels", "フレーム数", "Number of frames", (_EA + "Number of frames",), "", None),
+    ("eels", "Dual EELS", "Dual EELS", (_EA + "Dual acquire enabled",), "", None),
+    ("eds", "分散", "Dispersion", ("EDS.Acquisition.Dispersion (eV/ch)",), "eV/ch", None),
+    ("eds", "チャンネル数", "Channels", ("EDS.Acquisition.Channels",), "", None),
+    ("eds", "露光時間", "Exposure time", ("EDS.Acquisition.Exposure (s)",), "s", None),
+    ("eds", "検出器の仰角", "Detector elevation", (_DI + "Elevation angle",), "°", None),
+    ("eds", "検出器の方位角", "Detector azimuth", (_DI + "Azimuthal angle",), "°", None),
+]
+# 0/1 で記録されることのある「あり/なし」の項目（なし = 0 / False は表示しない）
+_COND_BOOL = ("Synchronize Lines", "Scan sub-pixel", "Slit inserted", "Dual acquire enabled")
+_COND_VAL_JA = {"SCANNING": "走査（SCANNING）", "IMAGING": "結像（IMAGING）", "DIFFRACTION": "回折（DIFFRACTION）", "MAG": "拡大像（MAG）"}
+# DM の注釈の種類（31 = スケールバーと 13 = 文字は「領域」ではないので除く）
+_ANNOT = {2: ("直線", "Line"), 3: ("矢印", "Arrow"), 4: ("両矢印", "Double arrow"), 5: ("四角", "Box"), 6: ("楕円", "Oval"),
+          23: ("ROI（四角）", "ROI (rectangle)"), 25: ("ROI（直線）", "ROI (line)"), 27: ("ROI（点）", "ROI (point)"), 29: ("ROI（曲線）", "ROI (curve)")}
+
+
+def _empty_val(v):
+    """空欄・False は表示しない（数値の 0 は意味のある値なので残す）"""
+    return v is None or v is False or (isinstance(v, str) and v.replace("\x00", "").strip().lower() in ("", "false"))
+
+
+def guess_detector(name):
+    """画像名に含まれる検出器名（BF, HAADF など）。1 種類に決まらないときは None"""
+    import re
+    hit = {h.upper() for h in re.findall(r"(?<![A-Za-z])(HAADF|LAADF|MAADF|ADF|ABF|BF|DF)(?![A-Za-z])", str(name), re.I)}
+    return hit.pop() if len(hit) == 1 else None
+
+
+def _fmt_cond(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return f"{v:.5g}" if isinstance(v, float) else str(v)
+    return str(v).replace("\x00", "").strip()
+
+
+@st.cache_data(show_spinner=False, max_entries=1000)
+def dm_conditions(cache_key: str, _loader):
+    """測定条件。rows = [(見出しkey, 項目ja, 項目en, 値ja, 値en)]（空欄・False は除く）、tags = 全 ImageTags"""
+    arr, meta, all_tags = read_dm(_loader(), cache_key)
+    t = meta.get("image_tags", {})
+    rows = []
+
+    def add(sec, ja, en, vja, ven=None):
+        rows.append((sec, ja, en, vja, vja if ven is None else ven))
+
+    px, u = meta["pixel_size_x"], meta["pixel_unit"]
+    add("basic", "種類", "Type", meta["kind"], _EN.get(meta["kind"], meta["kind"]))
+    sig = meta.get("signal")
+    if t.get("DataBar.Signal Name"):
+        sig = t["DataBar.Signal Name"]  # BF / DF など
+    if not _empty_val(sig):
+        add("basic", "信号", "Signal", _fmt_cond(sig))
+    if arr.ndim == 1:
+        add("basic", "チャンネル数", "Channels", str(arr.size))
+        add("basic", "1 チャンネルの幅", "Channel width", f"{px:.5g} {u}".strip())
+    else:
+        W, H = arr.shape[-1], arr.shape[-2]
+        add("basic", "画像サイズ", "Image size", f"{W} × {H} px")
+        if arr.ndim >= 3:
+            add("basic", "スタック枚数", "Number of slices", str(meta["n_slices"]))
+        if u:
+            add("basic", "画素サイズ", "Pixel size", f"{px:.5g} {u}/px")
+            add("basic", "画像の範囲", "Image extent", f"{W * px:.4g} × {H * meta['pixel_size_y']:.4g} {u}")
+    add("basic", "データ型", "Data type", meta["original_dtype"])
+
+    has_scan = any(k.startswith(_DS) for k in t)
+    det = t.get("DataBar.Signal Name")
+    if has_scan and not _empty_val(det):
+        add("scan", "検出器", "Detector", _fmt_cond(det))
+    elif has_scan:  # GMS 2 系は検出器名を記録しないことがある → 画像名・ファイル名から推定し、信号番号も出す
+        g = guess_detector(meta["dm_image_name"]) or guess_detector(Path(cache_key.split("|")[1 if cache_key.startswith("up|") else 0]).stem)
+        if g:
+            add("scan", "検出器（名前から推定）", "Detector (guessed from name)", g)
+        idx = t.get(_DS + "Signal Index", t.get(_DS + "Channel"))
+        if not _empty_val(idx):
+            add("scan", "信号番号", "Signal index", _fmt_cond(idx))
+
+    summing = any(not _empty_val(t.get(_DS + k)) and t.get(_DS + k) != 0 for k in ("Sum Frames", "Integrate Frames"))
+    for sec, ja, en, keys, unit, fac in COND_SPEC:
+        key = next((k for k in keys if not _empty_val(t.get(k))), None)
+        if key is None:
+            continue
+        v = t[key]
+        if key.endswith("Number Summing Frames") and not summing:
+            continue  # 積算がオフのときは設定値が残っているだけ
+        if key.endswith(_COND_BOOL) or v is True:
+            if v not in (0, "0"):
+                add(sec, ja, en, "あり", "Yes")
+            continue
+        if fac is not None and isinstance(v, (int, float)):
+            v = v * fac
+        f = _fmt_cond(v)
+        tail = f" {unit}" if unit else ""
+        add(sec, ja, en, _COND_VAL_JA.get(f, f) + tail, f + tail)
+
+    # 強度校正: 校正後 = (記録値 − 原点) × 係数 [単位]。校正の記録がない（原点 0・係数 1・単位なし）ときは表示しない
+    i0, i1, iu = meta["intensity_origin"], meta["intensity_scale"], meta["intensity_units"].replace("\x00", "").strip()
+    if has_scan and (iu or i0 != 0 or i1 != 1):
+        tail = f" [{iu}]" if iu else ""
+        add("scan", "強度校正", "Intensity calibration", f"(記録値 − {i0:.6g}) × {i1:.6g}{tail}", f"(raw − {i0:.6g}) × {i1:.6g}{tail}")
+
+    # 像の上に描かれた領域（SI の範囲、ドリフト補正の参照範囲、ROI など）
+    if arr.ndim == 2:
+        for k in all_tags:
+            if not (k.startswith("DocumentObjectList.") and ".AnnotationGroupList." in k and k.endswith(".AnnotationType")):
+                continue
+            typ, base = all_tags[k], k[: -len(".AnnotationType")]
+            rect, label = all_tags.get(base + ".Rectangle"), all_tags.get(base + ".Label")
+            if typ not in _ANNOT and (_empty_val(label) or typ in (13, 31)):
+                continue
+            if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+                continue
+            top_, l_, b_, r_ = [float(x) for x in rect]
+            size = f" → {abs(r_ - l_) * px:.4g} × {abs(b_ - top_) * meta['pixel_size_y']:.4g} {u}" if u else ""
+            nja, nen = _ANNOT.get(typ, ("領域", "Region"))
+            if not _empty_val(label):
+                nja = nen = _fmt_cond(label)
+            add("region", nja, nen, f"左 {l_:g}, 上 {top_:g}, 右 {r_:g}, 下 {b_:g} px{size}",
+                f"left {l_:g}, top {top_:g}, right {r_:g}, bottom {b_:g} px{size}")
+    # 同じ見出しの中で同名の項目には番号を付ける
+    seen, out = {}, []
+    for r in rows:
+        n = seen[r[:2]] = seen.get(r[:2], 0) + 1
+        out.append((r[0], f"{r[1]} {n}", f"{r[2]} {n}", r[3], r[4]) if n > 1 else r)
+    order = list(COND_SECS)
+    out.sort(key=lambda r: order.index(r[0]))
+    return {"rows": out, "tags": {k: (v if isinstance(v, (int, float, str)) else str(v)) for k, v in t.items()}}
+
+
+def cond_card_html(title, items):
+    """見出し + 「項目 | 値」の表"""
+    import html
+    body = "".join(f'<tr><td class="k">{html.escape(a)}</td><td>{html.escape(b)}</td></tr>' for a, b in items)
+    return f'<div class="cond-card"><div class="h">{html.escape(title)}</div><table>{body}</table></div>'
+
+
 @st.cache_data(show_spinner=False, max_entries=20)
 def dm_spectrum(cache_key: str, _loader):
     arr, meta, _ = read_dm(_loader(), cache_key)
@@ -1053,8 +1293,8 @@ with _hc1:
     st.title("DM4 → TIF 変換・画像処理ツール")
 with _hc2:
     st.button("English" if _lang() == "ja" else "日本語", key="lang_btn", on_click=_toggle_lang, use_container_width=True)
-tab0, tab1, tab2 = st.tabs(["プレビュー（dm4 複数）  Preview", "① 変換（dm4 → 無加工 TIF）  Convert", "② 画像処理（コントラスト・ROI・スケールバー）  Process"] if _lang() == "ja" else
-                           ["Preview (multiple dm4)", "① Convert (dm4 → raw TIF)", "② Image processing (contrast, ROI, scale bar)"])
+tab0, tabM, tab1, tab2 = st.tabs(["プレビュー（dm4 複数）  Preview", "測定条件  Conditions", "① 変換（dm4 → 無加工 TIF）  Convert", "② 画像処理（コントラスト・ROI・スケールバー）  Process"] if _lang() == "ja" else
+                                 ["Preview (multiple dm4)", "Acquisition conditions", "① Convert (dm4 → raw TIF)", "② Image processing (contrast, ROI, scale bar)"])
 
 def top_button():
     """ページの一番上へ戻るボタン（メイン領域を先頭までスクロール）"""
@@ -1101,6 +1341,7 @@ with tab0:
 
     KINDS = ["TEM像", "STEM像", "回折", "スペクトル", "スペクトルイメージ", "補助像"]
     pv_selected = []
+    pv_sel_full = []
     if pv_items:
         # --- 全ファイルの種類だけを先に判定（軽い。結果はキャッシュ）。サムネイルは表示するものだけ作る ---
         kinfo, infos, thumbs, errs = {}, {}, {}, {}
@@ -1176,6 +1417,7 @@ with tab0:
                     store[disp] = chosen
                     if ok and chosen:
                         pv_selected.append((cname, obj))
+                        pv_sel_full.append((ckey, disp, loader))
         st.write(f"表示中 **{len(vis)} / {len(pv_items)}** 個、変換対象 **{len(pv_selected)}** 個"
                  "（表示中で ✔ のものがタブ①の変換に引き継がれます）")
 
@@ -1222,7 +1464,134 @@ with tab0:
         st.info("フォルダを指定するか、ファイルをアップロードしてください。")
     top_button()
     st.session_state["pv_selected"] = pv_selected
+    st.session_state["pv_sel_full"] = pv_sel_full
     st.session_state["pv_out"] = pv_out
+
+# ---------------------------------------------------------------- 測定条件
+with tabM:
+    st.caption("プレビュータブで ✔ を付けたファイルの測定条件を一覧表示し、Excel / CSV / JSON に出力します。")
+    sel_full = st.session_state.get("pv_sel_full", [])
+    if not sel_full:
+        st.info("プレビュータブでファイルを読み込み、✔ を付けてください。")
+    else:
+        li = 1 if _lang() == "en" else 0  # 0 = 日本語, 1 = English
+        conds, alltags = {}, {}
+        with st.spinner("測定条件を読み込み中…"):
+            for ckey, disp, loader in sel_full:
+                try:
+                    r = dm_conditions(ckey, loader)
+                    conds[disp] = [(sec, r_[li], r_[2 + li]) for sec, *r_ in r["rows"]]
+                    alltags[disp] = r["tags"]
+                except Exception as e:
+                    st.warning(f"{disp}: 読み込めません（{e}）")
+        names_ = list(conds)
+        if names_:
+            pick_ = st.selectbox("ファイル", names_, key="m_file")
+            groups = [(COND_SECS[k][li], [(a, b) for sec, a, b in conds[pick_] if sec == k]) for k in COND_SECS]
+            groups = [g for g in groups if g[1]]
+            # 項目数が少ない側の列に順に入れる（左右の高さをそろえる）
+            mc, hgt = st.columns(2), [0, 0]
+            for title_, items_ in groups:
+                c_i = 0 if hgt[0] <= hgt[1] else 1
+                hgt[c_i] += len(items_) + 2
+                mc[c_i].markdown(cond_card_html(title_, items_), unsafe_allow_html=True)
+
+        # 全ファイルの比較表: 行 = 見出し・項目、列 = ファイル
+        look = {f: {(sec, a): b for sec, a, b in v} for f, v in conds.items()}
+        keys_ = list(dict.fromkeys((sec, a) for v in conds.values() for sec, a, _ in v))
+        first_ = {k: n for n, k in enumerate(keys_)}
+        keys_.sort(key=lambda k: (list(COND_SECS).index(k[0]), first_[k]))
+        head = [("見出し", "Section")[li], ("項目", "Item")[li]] + names_
+        table = [[COND_SECS[sec][li], a] + [look[f].get((sec, a), "") for f in names_] for sec, a in keys_]
+        with st.expander(("全ファイルの比較", "Compare all files")[li] + f" ({len(names_)})"):
+            st.dataframe([dict(zip(head, r)) for r in table], use_container_width=True, hide_index=True)
+        with st.expander("詳細（全タグ）"):
+            flt = st.text_input("タグ名で絞り込み（例: Voltage, Exposure）", key="m_filter")
+            if names_:
+                st.dataframe([{"タグ": k, "値": str(v)} for k, v in alltags[pick_].items()
+                              if flt.lower() in k.lower() and not _empty_val(v)], use_container_width=True, height=300, hide_index=True)
+
+        # ---- 出力 ----
+        st.markdown("**出力**")
+
+        def _cell(v):
+            """Excel に書けない制御文字を除く"""
+            return "".join(ch for ch in v if ch >= " " or ch in "\t\n") if isinstance(v, str) else v
+
+        def _xlsx():
+            import openpyxl
+            from openpyxl.styles import Alignment, Font, PatternFill
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = T("測定条件")[:31]
+            ws2 = wb.create_sheet(T("全タグ")[:31])
+            ws.append([_cell(h) for h in head])
+            prev = None
+            for r in table:
+                ws.append([_cell(r[0]) if r[0] != prev else ""] + [_cell(c_) for c_ in r[1:]])
+                if r[0] != prev:
+                    for c_ in ws[ws.max_row]:
+                        c_.fill = PatternFill("solid", fgColor="E8EEF5")
+                    ws.cell(ws.max_row, 1).font = Font(bold=True)
+                prev = r[0]
+            ws2.append([T("ファイル"), T("タグ"), T("値")])
+            for f, d in alltags.items():
+                for k, v in d.items():
+                    if not _empty_val(v):
+                        ws2.append([_cell(f), _cell(k), _cell(v)])
+            ws.freeze_panes, ws2.freeze_panes = "C2", "A2"
+            for w_ in (ws, ws2):
+                for c_ in w_[1]:
+                    c_.font = Font(bold=True)
+                    c_.alignment = Alignment(wrap_text=True, vertical="top")
+                for col in w_.columns:
+                    # 全角は 2 文字ぶんで数える
+                    n_c = max(sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(c_.value or "")) for c_ in col[1:200]) if len(col) > 1 else 10
+                    w_.column_dimensions[col[0].column_letter].width = min(60, max(14, n_c + 2))
+            b_ = io.BytesIO()
+            wb.save(b_)
+            return b_.getvalue()
+
+        def _csv():
+            import csv
+            b_ = io.StringIO()
+            w_ = csv.writer(b_)
+            w_.writerow(head)
+            w_.writerows(table)
+            return ("\ufeff" + b_.getvalue()).encode("utf-8")  # Excel で文字化けしない BOM 付き UTF-8
+
+        def _json():
+            smry = {f: {COND_SECS[k][li]: {a: b for sec, a, b in v if sec == k} for k in COND_SECS if any(x[0] == k for x in v)}
+                    for f, v in conds.items()}
+            return json.dumps({"conditions": smry, "image_tags": alltags}, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+
+        try:
+            import openpyxl  # noqa: F401
+            has_xlsx = True
+        except Exception:
+            has_xlsx = False
+            st.caption("Excel 出力には openpyxl が必要です（pip install openpyxl）。CSV / JSON は使えます。")
+
+        files_ = {}
+        if has_xlsx:
+            files_["measurement_conditions.xlsx"] = (_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        files_["measurement_conditions.csv"] = (_csv, "text/csv")
+        files_["measurement_conditions.json"] = (_json, "application/json")
+
+        if not ONLINE:
+            base_ = Path(st.session_state.get("pv_out", str(Path.home() / "Downloads" / "dm4_tif"))).parent / "conditions"
+            m_dir = folder_input("保存フォルダ", "m_out", str(base_))
+            if st.button("💾 指定フォルダに保存", type="primary", key="m_save"):
+                try:
+                    Path(m_dir).expanduser().mkdir(parents=True, exist_ok=True)
+                    for n_, (fn_, _) in files_.items():
+                        (Path(m_dir).expanduser() / n_).write_bytes(fn_())
+                    st.success(f"{m_dir} に保存しました: {', '.join(files_)}")
+                except Exception as e:
+                    st.error(f"保存エラー: {e}")
+        dc = st.columns(len(files_))
+        for c_, (n_, (fn_, mime_)) in zip(dc, files_.items()):
+            c_.download_button("⬇ " + n_, fn_(), file_name=n_, mime=mime_, key="m_dl_" + n_)
 
 # ---------------------------------------------------------------- ① 変換
 with tab1:

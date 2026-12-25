@@ -88,6 +88,8 @@ _EN = {
     "スキップ（既存）": "Skipped (already exists)",
     "画像/スペクトル/スタックが見つかりません": "No image/spectrum/stack found",
     "スタックではありません": "Not a stack",
+    "表示する画像を作成中…": "Creating images to display…",
+    "「表示する種類」を選ぶと、その種類の画像だけを表示します。": "Select \"Types to show\" to display only those images.",
     "表示用の画像も同時に保存（8 bit・自動コントラスト・PPT 貼り付け用、display フォルダ）":
         "Also save display images (8-bit, auto-contrast, for PowerPoint; 'display' folder)",
     "無加工 TIF とは別に保存します。定量解析には無加工 TIF を使用してください。":
@@ -464,7 +466,9 @@ def write_tif(path, arr, px_x, px_y, unit, info: dict):
             meta["unit"] = ij_unit(unit)
         tifffile.imwrite(str(path), arr, imagej=True, resolution=res, metadata=meta)
     else:  # ImageJ が扱えない dtype はそのまま保存（info は ImageDescription に）
-        tifffile.imwrite(str(path), arr, resolution=res, description=info_json,
+        # ImageDescription は 7-bit ASCII のみ許可 → 日本語や µ は \uXXXX にエスケープ（read_tif の json.loads で復元される）
+        tifffile.imwrite(str(path), arr, resolution=res,
+                         description=json.dumps(info, ensure_ascii=True, default=_jsonable),
                          resolutionunit="NONE", metadata=None)
 
 
@@ -979,6 +983,13 @@ def dm_preview(cache_key: str, max_px: int, _loader):
     return png, info
 
 
+@st.cache_data(show_spinner=False, max_entries=2000)
+def dm_kind(cache_key: str, _loader):
+    """種類とスライス数だけを返す軽い判定（サムネイルは作らない）"""
+    arr, meta, _ = read_dm(_loader(), cache_key)
+    return {"kind": meta["kind"], "n_slices": meta["n_slices"]}
+
+
 @st.cache_data(show_spinner=False, max_entries=20)
 def dm_spectrum(cache_key: str, _loader):
     arr, meta, _ = read_dm(_loader(), cache_key)
@@ -1091,21 +1102,19 @@ with tab0:
     KINDS = ["TEM像", "STEM像", "回折", "スペクトル", "スペクトルイメージ", "補助像"]
     pv_selected = []
     if pv_items:
-        # --- 全ファイルを読み込んで種類を判定（キャッシュ済みなら即時）---
-        infos, thumbs, errs = {}, {}, {}
+        # --- 全ファイルの種類だけを先に判定（軽い。結果はキャッシュ）。サムネイルは表示するものだけ作る ---
+        kinfo, infos, thumbs, errs = {}, {}, {}, {}
         with st.spinner("ファイルを読み込み中…"):
             for ckey, disp, cname, loader, obj in pv_items:
                 try:
-                    thumbs[disp], infos[disp] = dm_preview(ckey, 360, loader)
+                    kinfo[disp] = dm_kind(ckey, loader)
                 except Exception as e:
                     errs[disp] = str(e)
-        counts = {k: sum(1 for i in infos.values() if i["kind"] == k) for k in KINDS}
-        n_stack = sum(1 for i in infos.values() if i["n_slices"] > 1)
+        counts = {k: sum(1 for i in kinfo.values() if i["kind"] == k) for k in KINDS}
+        n_stack = sum(1 for i in kinfo.values() if i["n_slices"] > 1)
 
-        # --- フィルタ ---
-        sig_ = tuple(it[1] for it in pv_items)
-        if st.session_state.get("pv_sig") != sig_:  # ファイル一式が変わったら、存在する種類を全て表示に戻す
-            st.session_state["pv_sig"] = sig_
+        # --- フィルタ（選んだ種類は、フォルダを変えても保持。初回だけ存在する種類を全て選択）---
+        if "pv_kinds" not in st.session_state:
             st.session_state["pv_kinds"] = [k for k in KINDS if counts[k]]
         store = st.session_state.setdefault("pv_sel_store", {})
         fc1, fc2 = st.columns([4, 2])
@@ -1117,7 +1126,7 @@ with tab0:
         def _visible(disp):
             if disp in errs:
                 return True  # エラー表示は常に出す
-            i = infos[disp]
+            i = kinfo[disp]
             if i["kind"] not in kinds_sel:
                 return False
             if stack_f == "スタックのみ" and i["n_slices"] <= 1:
@@ -1128,6 +1137,16 @@ with tab0:
 
         vis = [it for it in pv_items if _visible(it[1])]
         vis_names = [it[1] for it in vis]
+        with st.spinner("表示する画像を作成中…"):
+            for ckey, disp, cname, loader, obj in vis:
+                if disp in errs:
+                    continue
+                try:
+                    thumbs[disp], infos[disp] = dm_preview(ckey, 360, loader)
+                except Exception as e:
+                    errs[disp] = str(e)
+        if not kinds_sel:
+            st.info("「表示する種類」を選ぶと、その種類の画像だけを表示します。")
 
         top = st.columns([1, 1, 2, 4])
         ncols = top[2].slider("列数", 2, 8, 4, key="pv_cols")
